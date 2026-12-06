@@ -32,6 +32,8 @@ A navegação comum usa ponteiro e atalhos. O app não enumera elementos acessí
 
 Conectar, reconectar, trocar de modo ou retomar exige soltar os botões e centralizar os analógicos. Desconexão e encerramento liberam cliques mantidos. O comportamento de cada gesto está em [`control.rs`](../src/control.rs).
 
+Usar o mouse ou o teclado físico no modo Desktop solta cliques e o seletor de janelas do controle e ignora o controle até ele voltar ao neutro; assim, um analógico com drift não disputa o ponteiro. No Windows, o cursor fica visível enquanto o mouse físico está em uso, mesmo em pausa ou no modo Jogo. A detecção usa hooks de baixo nível e ignora entrada injetada; no Linux, usa `/dev/input` e fica desativada sem permissão de leitura (grupo `input`). Falhas ao enviar entrada, como janelas elevadas, UAC ou tela de bloqueio, são registradas e não interrompem o app.
+
 ## Onboarding
 
 O percurso principal reúne cinco grupos: mouse, rolagem, teclado, modos e conclusão. Abrir, digitar e fechar o teclado são práticas distintas dentro do mesmo grupo. O usuário avança explicitamente; concluir uma prática ou uma demonstração não troca de lição sozinho.
@@ -50,6 +52,8 @@ As práticas usam os mesmos mapeamentos, mas consomem suas ações localmente. O
 | Outros Wayland | Mouse e teclado virtuais via `uinput`                           | Camada própria, quando há `wlr-layer-shell`                                   |
 
 ### Windows
+
+O movimento usa Enigo/`SendInput`. Se essa chamada falhar, o app tenta reposicionar o cursor com `GetPhysicalCursorPos` e `SetPhysicalCursorPos`; cada novo movimento repete a tentativa. O fallback move o cursor visível, mas não se apresenta aos jogos como um mouse HID físico.
 
 O app acompanha a visibilidade do teclado por `IFrameworkInputPane`. Aberturas e fechamentos são serializados para acompanhar as animações. Quando o layout Gamepad foi aceito, o fechamento tenta `CoreInputView.TryHide`; se o pedido não for aceito, usa a alternativa de alternância do sistema.
 
@@ -73,7 +77,7 @@ As preferências ficam em `gamepad-navigator/preferences.json` e `gamepad-naviga
 
 A interface inicia em 100%. Sem uma preferência de escala do cursor, o app não envia uma configuração de tamanho e mantém o valor do sistema. Uma escala maior só é aplicada após ajuste explícito; preferências antigas com o padrão de 135% são normalizadas.
 
-Encerrar solicita a parada do worker de entrada e aguarda sua conclusão. Esse caminho inclui limpeza das entradas, teclado, gravações em andamento e restauração dos cursores. A UI pode mostrar **Finalizando a limpeza antes de fechar…** enquanto espera. A restauração do cursor é repetida em caso de erro; falhas persistentes mantêm o processo aguardando.
+Encerrar solicita a parada do worker de entrada e aguarda sua conclusão. Esse caminho inclui limpeza das entradas, teclado, gravações em andamento e restauração dos cursores. A UI pode mostrar **Finalizando a limpeza antes de fechar…** enquanto espera. A restauração do cursor é repetida por até dois segundos; se continuar falhando, o encerramento segue e abrir o app novamente restaura o cursor.
 
 ## Como iniciar no Linux
 

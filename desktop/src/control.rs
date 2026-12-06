@@ -267,6 +267,15 @@ impl MouseController {
         self.armed = false;
     }
 
+    /// The user took the physical mouse/keyboard: release everything held and
+    /// ignore the gamepad (including stick drift) until it returns to neutral.
+    pub fn yield_to_physical_input(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.release(&mut actions);
+        self.require_neutral();
+        actions
+    }
+
     pub fn set_system_keyboard_uses_gamepad(&mut self, enabled: bool) {
         self.system_keyboard_uses_gamepad = enabled;
     }

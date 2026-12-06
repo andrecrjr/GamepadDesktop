@@ -4,12 +4,22 @@ use serde::{Deserialize, Serialize};
 
 pub const MIN_CURSOR_SCALE: u16 = 100;
 pub(crate) const LEGACY_DEFAULT_CURSOR_SCALE: u16 = 135;
-const CURSOR_RESTORE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+const CURSOR_RESTORE_RETRY_INTERVAL: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(100)
+};
+// Bounded so a persistent failure cannot block shutdown; reopening the app restores the cursor.
+const CURSOR_RESTORE_ATTEMPTS: usize = 20;
 
 pub(crate) fn retry_cursor_restore<E>(mut restore: impl FnMut() -> Result<(), E>) {
-    while restore().is_err() {
+    for _ in 1..CURSOR_RESTORE_ATTEMPTS {
+        if restore().is_ok() {
+            return;
+        }
         std::thread::sleep(CURSOR_RESTORE_RETRY_INTERVAL);
     }
+    let _ = restore();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,5 +131,16 @@ mod tests {
         });
 
         assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn cursor_restore_gives_up_instead_of_blocking_shutdown() {
+        let mut attempts = 0;
+        super::retry_cursor_restore(|| {
+            attempts += 1;
+            Err::<(), _>("persistent restore failure")
+        });
+
+        assert_eq!(attempts, super::CURSOR_RESTORE_ATTEMPTS);
     }
 }
