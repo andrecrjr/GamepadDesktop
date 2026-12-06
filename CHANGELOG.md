@@ -1,3 +1,10 @@
+## [0.7.1](https://github.com/andrecrjr/GamepadDesktop/compare/desktop-v0.7.0...desktop-v0.7.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **desktop:** yield to physical input and reduce idle work ([9713c33](https://github.com/andrecrjr/GamepadDesktop/commit/9713c33cc0fdec3c0d11c30949ec20c486ff9ff4))
+
 # [0.7.0](https://github.com/andrecrjr/GamepadDesktop/compare/desktop-v0.6.0...desktop-v0.7.0) (2026-11-13)
 
 
