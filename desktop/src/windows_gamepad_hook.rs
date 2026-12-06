@@ -12,16 +12,18 @@ use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
-        PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-        WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+        WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
     },
 };
 
-use crate::windows_navigation::GamepadKeyFilter;
+use crate::windows_navigation::{GamepadKeyFilter, is_physical_input};
 
 struct HookState {
     enabled: Arc<AtomicBool>,
+    physical: Arc<AtomicBool>,
     keys: GamepadKeyFilter,
 }
 
@@ -31,6 +33,7 @@ thread_local! {
 
 pub(crate) struct GamepadNavigationHook {
     enabled: Arc<AtomicBool>,
+    physical: Arc<AtomicBool>,
     thread_id: u32,
     worker: Option<JoinHandle<()>>,
 }
@@ -39,6 +42,8 @@ impl GamepadNavigationHook {
     pub(crate) fn new() -> Result<Self, String> {
         let enabled = Arc::new(AtomicBool::new(false));
         let worker_enabled = Arc::clone(&enabled);
+        let physical = Arc::new(AtomicBool::new(false));
+        let worker_physical = Arc::clone(&physical);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("windows-gamepad-navigation".to_owned())
@@ -46,6 +51,7 @@ impl GamepadNavigationHook {
                 STATE.with(|state| {
                     *state.borrow_mut() = Some(HookState {
                         enabled: worker_enabled,
+                        physical: worker_physical,
                         keys: GamepadKeyFilter::default(),
                     });
                 });
@@ -66,6 +72,13 @@ impl GamepadNavigationHook {
                         return;
                     }
                 };
+                // Optional: without it, physical mouse use is simply not detected.
+                let mouse_hook = unsafe {
+                    GetModuleHandleW(None).and_then(|module| {
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), Some(module.into()), 0)
+                    })
+                }
+                .ok();
                 let mut message = MSG::default();
                 // Create this thread's queue before publishing its ID for shutdown.
                 unsafe {
@@ -83,6 +96,9 @@ impl GamepadNavigationHook {
                 }
                 unsafe {
                     let _ = UnhookWindowsHookEx(hook);
+                    if let Some(mouse_hook) = mouse_hook {
+                        let _ = UnhookWindowsHookEx(mouse_hook);
+                    }
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -99,6 +115,7 @@ impl GamepadNavigationHook {
         };
         Ok(Self {
             enabled,
+            physical,
             thread_id,
             worker: Some(worker),
         })
@@ -110,6 +127,11 @@ impl GamepadNavigationHook {
         }
         self.enabled.store(active, Ordering::Release);
         Ok(())
+    }
+
+    /// Returns whether a physical keyboard/mouse was used since the last call.
+    pub(crate) fn take_physical_input(&self) -> bool {
+        self.physical.swap(false, Ordering::AcqRel)
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -139,9 +161,14 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: WPARAM, data: LPARAM
         if let Some(down) = down {
             // Windows owns this pointer and guarantees KBDLLHOOKSTRUCT for
             // nonnegative hook codes. Do not retain it beyond the callback.
-            let key = unsafe { (*(data.0 as *const KBDLLHOOKSTRUCT)).vkCode };
+            let info = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
+            let key = info.vkCode;
+            let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
             let blocked = STATE.with(|state| {
                 state.borrow_mut().as_mut().is_some_and(|state| {
+                    if is_physical_input(injected, Some(key)) {
+                        state.physical.store(true, Ordering::Release);
+                    }
                     state
                         .keys
                         .process(key, down, state.enabled.load(Ordering::Acquire))
@@ -150,6 +177,22 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: WPARAM, data: LPARAM
             if blocked {
                 return LRESULT(1);
             }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, message, data) }
+}
+
+// Runs for every physical mouse event system-wide: only an atomic store here.
+unsafe extern "system" fn mouse_hook(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+    if code >= 0 && data.0 != 0 {
+        // Windows guarantees MSLLHOOKSTRUCT for nonnegative hook codes.
+        let flags = unsafe { (*(data.0 as *const MSLLHOOKSTRUCT)).flags };
+        if is_physical_input(flags & LLMHF_INJECTED != 0, None) {
+            STATE.with(|state| {
+                if let Some(state) = state.borrow().as_ref() {
+                    state.physical.store(true, Ordering::Release);
+                }
+            });
         }
     }
     unsafe { CallNextHookEx(None, code, message, data) }

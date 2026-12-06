@@ -132,6 +132,27 @@ fn download_verified_asset(
     Ok(())
 }
 
+/// Downloads a file and checks a pinned SHA-256 digest.
+#[cfg(target_os = "windows")]
+pub(crate) fn download_verified(
+    url: &str,
+    sha256: &str,
+    destination: &std::path::Path,
+) -> Result<(), String> {
+    let asset = GitHubAsset {
+        name: String::new(),
+        browser_download_url: url.to_owned(),
+        digest: Some(format!("sha256:{sha256}")),
+    };
+    download_verified_asset(
+        &asset,
+        destination,
+        None,
+        "Invalid pinned SHA-256 digest",
+        "The download did not match the expected SHA-256 digest",
+    )
+}
+
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn sha256_file(path: &std::path::Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};

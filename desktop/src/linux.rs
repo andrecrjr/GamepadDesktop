@@ -7,6 +7,9 @@ use std::env;
 #[path = "cosmic_keyboard.rs"]
 mod cosmic_keyboard;
 use cosmic_keyboard::CosmicKeyboard;
+#[path = "linux_physical_input.rs"]
+mod linux_physical_input;
+use linux_physical_input::PhysicalInput;
 #[path = "linux_cursor_scale.rs"]
 mod linux_cursor_scale;
 use linux_cursor_scale::LinuxCursorScale;
@@ -32,6 +35,7 @@ pub struct Platform {
     keyboard_overlay_error: Option<String>,
     cursor_scale: LinuxCursorScale,
     window_switcher: WindowSwitcherState,
+    physical_input: PhysicalInput,
 }
 
 impl Platform {
@@ -85,6 +89,7 @@ impl Platform {
                 keyboard_overlay_error,
                 cursor_scale: LinuxCursorScale::new(),
                 window_switcher: WindowSwitcherState::default(),
+                physical_input: PhysicalInput::start(),
             })
         };
         create().map_err(|error| format!("Não foi possível criar mouse/teclado virtual em /dev/uinput: {error}. Verifique as permissões da sua sessão."))
@@ -103,6 +108,16 @@ impl Platform {
     }
 
     pub(crate) fn update_native_dpad_target(&mut self) {}
+
+    /// Returns whether the physical mouse/keyboard was used since the last call.
+    pub(crate) fn take_physical_input(&mut self) -> bool {
+        if !self.physical_input.take() {
+            return false;
+        }
+        // Do not leave Alt held from the gamepad window switcher.
+        let _ = self.finish_window_switcher(true);
+        true
+    }
 
     pub fn cursor_scale_range(&self) -> CursorScaleRange {
         self.cursor_scale.range()

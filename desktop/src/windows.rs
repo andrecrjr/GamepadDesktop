@@ -23,12 +23,13 @@ use windows::{
             QueryFullProcessImageNameW,
         },
         UI::WindowsAndMessaging::{
-            CreateCursor, EnumChildWindows, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW,
-            GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos, GetWindowThreadProcessId,
-            IsWindowVisible, OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_HELP, OCR_IBEAM, OCR_NO,
-            OCR_NORMAL, OCR_SIZEALL, OCR_SIZENESW, OCR_SIZENS, OCR_SIZENWSE, OCR_SIZEWE, OCR_UP,
-            OCR_WAIT, SPI_SETCURSORS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetPhysicalCursorPos,
-            SetSystemCursor, SystemParametersInfoW, WindowFromPhysicalPoint,
+            CreateCursor, DestroyCursor, EnumChildWindows, GA_ROOT, GUITHREADINFO, GetAncestor,
+            GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos,
+            GetWindowThreadProcessId, IsWindowVisible, OCR_APPSTARTING, OCR_CROSS, OCR_HAND,
+            OCR_HELP, OCR_IBEAM, OCR_NO, OCR_NORMAL, OCR_SIZEALL, OCR_SIZENESW, OCR_SIZENS,
+            OCR_SIZENWSE, OCR_SIZEWE, OCR_UP, OCR_WAIT, SPI_SETCURSORS,
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetPhysicalCursorPos, SetSystemCursor,
+            SystemParametersInfoW, WindowFromPhysicalPoint,
         },
     },
     core::{BOOL, PWSTR},
@@ -44,6 +45,7 @@ pub struct Platform {
     touch_keyboard: WindowsTouchKeyboard,
     desktop_controls_active: bool,
     controller_connected: bool,
+    physical_input: bool,
     native_dpad: NativeDpadRouting,
     target_cache: [NativeDpadTargetCache; 4],
     paused_cursor: PausedCursor,
@@ -58,7 +60,7 @@ impl Platform {
         if let Err(error) = set_cursor_hidden(false) {
             eprintln!("Falha restaurando visibilidade inicial do cursor: {error}");
         }
-        Ok(Self {
+        let platform = Self {
             input: Enigo::new(&Settings::default())
                 .map_err(|error| format!("Falha ao conectar entrada do Windows: {error}"))?,
             navigation_hook: GamepadNavigationHook::new().map_err(|error| {
@@ -67,13 +69,15 @@ impl Platform {
             touch_keyboard: WindowsTouchKeyboard::default(),
             desktop_controls_active: false,
             controller_connected: false,
+            physical_input: false,
             native_dpad: NativeDpadRouting::default(),
             target_cache: Default::default(),
             paused_cursor: PausedCursor::default(),
             cursor_scale: WindowsCursorScale::new(),
             last_target_check: None,
             window_switcher: WindowSwitcherState::default(),
-        })
+        };
+        Ok(platform)
     }
 
     pub(crate) fn update_native_dpad_target(&mut self) {
@@ -87,15 +91,39 @@ impl Platform {
     }
 
     pub fn set_cursor_scale(&mut self, scale: CursorScale) -> Result<(), String> {
-        if self.cursor_scale.set(scale)?
-            && !self.desktop_controls_active
-            && !self.touch_keyboard.visible()
-            && self.controller_connected
-        {
-            set_cursor_hidden(true)
-                .map_err(|error| format!("Falha restaurando cursor oculto do Windows: {error}"))?;
+        if self.cursor_scale.set(scale)? {
+            // Applying a size reloads every system cursor shape.
+            self.paused_cursor = PausedCursor::default();
+            self.sync_cursor();
         }
         Ok(())
+    }
+
+    /// Returns whether the physical mouse/keyboard was used since the last call.
+    pub(crate) fn take_physical_input(&mut self) -> bool {
+        if !self.navigation_hook.take_physical_input() {
+            return false;
+        }
+        self.physical_input = true;
+        self.sync_cursor();
+        // Do not leave Alt held from the gamepad window switcher.
+        let _ = self.finish_window_switcher(true);
+        true
+    }
+
+    fn sync_cursor(&mut self) {
+        let visible =
+            self.desktop_controls_active || self.touch_keyboard.visible() || self.physical_input;
+        if let Err(error) =
+            self.paused_cursor
+                .sync(visible, self.controller_connected, set_cursor_hidden)
+        {
+            eprintln!("Falha atualizando cursor do Windows: {error}");
+            // Restore any shapes changed before the failure; keep input alive.
+            if let Err(error) = self.paused_cursor.sync(true, false, set_cursor_hidden) {
+                eprintln!("Falha recuperando visibilidade do cursor: {error}");
+            }
+        }
     }
 
     pub(crate) fn update_mouse_mode(
@@ -111,17 +139,7 @@ impl Platform {
         self.navigation_hook.set_active(
             self.desktop_controls_active && !self.touch_keyboard.uses_native_gamepad(),
         )?;
-        if let Err(error) = self.paused_cursor.sync(
-            enabled || self.touch_keyboard.visible(),
-            connected,
-            set_cursor_hidden,
-        ) {
-            eprintln!("Falha atualizando cursor do Windows: {error}");
-            // Restore any shapes changed before the failure; keep input alive.
-            if let Err(error) = self.paused_cursor.sync(true, false, set_cursor_hidden) {
-                eprintln!("Falha recuperando visibilidade do cursor: {error}");
-            }
-        }
+        self.sync_cursor();
         Ok(())
     }
 
@@ -152,13 +170,7 @@ impl Platform {
         self.navigation_hook.set_active(
             self.desktop_controls_active && !self.touch_keyboard.uses_native_gamepad(),
         )?;
-        self.paused_cursor
-            .sync(
-                self.desktop_controls_active || self.touch_keyboard.visible(),
-                self.controller_connected,
-                set_cursor_hidden,
-            )
-            .map_err(|error| error.to_string())?;
+        self.sync_cursor();
         result
     }
 
@@ -191,6 +203,12 @@ impl Platform {
     }
 
     pub fn apply(&mut self, action: Action) -> Result<(), String> {
+        if self.physical_input && !matches!(action, Action::Mouse(_, false) | Action::DpadReleased)
+        {
+            // The gamepad is in use again.
+            self.physical_input = false;
+            self.sync_cursor();
+        }
         if self.window_switcher.is_open() {
             match action {
                 Action::Key(SystemKey::Enter) => {
@@ -229,10 +247,18 @@ impl Platform {
                 Action::Move(dx, dy) => {
                     if let Some(bounds) = self.touch_keyboard.bounds {
                         let mut cursor = POINT::default();
-                        unsafe { GetPhysicalCursorPos(&mut cursor) }
-                            .map_err(|error| error.to_string())?;
-                        let (x, y) = bounds.constrain(cursor.x, cursor.y, dx, dy);
-                        unsafe { SetPhysicalCursorPos(x, y) }.map_err(|error| error.to_string())?;
+                        let movement =
+                            unsafe { GetPhysicalCursorPos(&mut cursor) }.and_then(|()| {
+                                let (x, y) = bounds.constrain(cursor.x, cursor.y, dx, dy);
+                                unsafe { SetPhysicalCursorPos(x, y) }
+                            });
+                        if let Err(error) = movement {
+                            return self.move_cursor(dx, dy).map_err(|fallback| {
+                                format!(
+                                    "Falha movendo o cursor dentro do teclado ({error}); fallback: {fallback}"
+                                )
+                            });
+                        }
                     }
                     return Ok(());
                 }
@@ -240,6 +266,9 @@ impl Platform {
                 Action::Mouse(_, false) | Action::DpadReleased => {}
                 _ => return Ok(()),
             }
+        }
+        if let Action::Move(dx, dy) = action {
+            return self.move_cursor(dx, dy);
         }
         let result = match action {
             Action::OnScreenKeyboard(_) => return Ok(()),
@@ -263,7 +292,7 @@ impl Platform {
                 self.native_dpad.release_dpad();
                 return Ok(());
             }
-            Action::Move(x, y) => self.input.move_mouse(x, y, Coordinate::Rel),
+            Action::Move(_, _) => unreachable!("cursor movement is handled above"),
             Action::Scroll(amount) => self.input.scroll(amount, ScrollAxis::Vertical),
             Action::Mouse(button, pressed) => self.input.button(
                 match button {
@@ -312,6 +341,17 @@ impl Platform {
             }
         };
         result.map_err(|error| format!("Falha enviando entrada ao Windows: {error}"))
+    }
+
+    fn move_cursor(&mut self, dx: i32, dy: i32) -> Result<(), String> {
+        match self.input.move_mouse(dx, dy, Coordinate::Rel) {
+            Ok(()) => Ok(()),
+            Err(input_error) => force_mouse_move(dx, dy).map_err(|fallback_error| {
+                format!(
+                    "Falha movendo o cursor pelo Enigo ({input_error}) e pelo fallback do Windows ({fallback_error})"
+                )
+            }),
+        }
     }
 
     fn finish_window_switcher(&mut self, cancel: bool) -> Result<(), String> {
@@ -528,6 +568,13 @@ impl Platform {
     }
 }
 
+fn force_mouse_move(dx: i32, dy: i32) -> Result<(), String> {
+    let mut cursor = POINT::default();
+    unsafe { GetPhysicalCursorPos(&mut cursor) }.map_err(|error| error.to_string())?;
+    unsafe { SetPhysicalCursorPos(cursor.x.saturating_add(dx), cursor.y.saturating_add(dy)) }
+        .map_err(|error| error.to_string())
+}
+
 impl Drop for Platform {
     fn drop(&mut self) {
         let _ = self.update_mouse_mode(true, false);
@@ -584,7 +631,11 @@ fn set_cursor_hidden(hidden: bool) -> windows::core::Result<()> {
                 and_mask.as_ptr().cast(),
                 xor_mask.as_ptr().cast(),
             )?;
-            SetSystemCursor(cursor, id)?;
+            // The system owns the cursor only after a successful replacement.
+            if let Err(error) = SetSystemCursor(cursor, id) {
+                let _ = DestroyCursor(cursor);
+                return Err(error);
+            }
         }
     }
     Ok(())

@@ -6,11 +6,14 @@ use std::{
 
 use sdl3::{
     EventPump, GamepadSubsystem, JoystickSubsystem, Sdl,
+    event::Event,
     gamepad::{Axis, Button as PadButton, Gamepad, GamepadType},
     joystick::JoystickId,
 };
 
 use crate::control::{Button, GamepadFrame};
+
+const RESCAN_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 #[path = "gamepads_tests.rs"]
@@ -166,10 +169,25 @@ impl Gamepads {
     }
 
     pub fn poll(&mut self, selected: Option<u32>) -> Result<Option<GamepadFrame>, String> {
-        for _ in self.events.poll_iter() {}
+        // Rescanning opens every joystick; do it on hotplug, not continuously.
+        // Count (not `any`) so the whole SDL queue is drained.
+        let hotplug = self
+            .events
+            .poll_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    Event::JoyDeviceAdded { .. }
+                        | Event::JoyDeviceRemoved { .. }
+                        | Event::GamepadAdded { .. }
+                        | Event::GamepadRemapped { .. }
+                )
+            })
+            .count()
+            > 0;
         self.gamepads.update();
-        if Instant::now() >= self.next_scan {
-            self.next_scan = Instant::now() + Duration::from_millis(500);
+        if hotplug || Instant::now() >= self.next_scan {
+            self.next_scan = Instant::now() + RESCAN_FALLBACK_INTERVAL;
             self.devices = self
                 .joysticks
                 .joysticks()

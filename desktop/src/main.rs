@@ -29,6 +29,8 @@ mod windows_keyboard_overlay;
 type SharedDesktop = Arc<Mutex<DesktopRuntime>>;
 const APP_NAME: &str = "GamepadDesktop";
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
+// Status-only panel; egui repaints immediately on user interaction.
+const PANEL_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 const ACCENT: Color32 = Color32::from_rgb(94, 234, 212);
 const PAGE_BACKGROUND: Color32 = Color32::from_rgb(8, 12, 21);
 const CARD_BACKGROUND: Color32 = Color32::from_rgb(15, 22, 36);
@@ -277,7 +279,7 @@ impl eframe::App for GamepadDesktopApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let context = ui.ctx();
-        context.request_repaint_after(UI_REPAINT_INTERVAL);
+        context.request_repaint_after(PANEL_REPAINT_INTERVAL);
         let desktop = Arc::clone(&self.desktop);
         let shutdown_complete = desktop
             .lock()
@@ -315,6 +317,10 @@ impl eframe::App for GamepadDesktopApp {
                 ui.input(|input| input.stable_dt).clamp(0.0, 0.05),
             ));
         let mut state = self.desktop.lock().expect("desktop runtime lock").state();
+        if state.onboarding.is_some() || state.keyboard.open {
+            // Practice, demos and the keyboard viewport animate with the gamepad.
+            ui.ctx().request_repaint_after(UI_REPAINT_INTERVAL);
+        }
         ui.ctx().set_zoom_factor(state.ui_scale.factor());
         let locale = state.locale;
         if let Some(error) = &state.error {

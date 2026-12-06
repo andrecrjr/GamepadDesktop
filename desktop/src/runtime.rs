@@ -23,6 +23,9 @@ use crate::{
 
 const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(8);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(16);
+const DISCONNECTED_POLL_INTERVAL: Duration = Duration::from_millis(100);
+// The first touch after this costs at most one idle interval of latency.
+const IDLE_AFTER: Duration = Duration::from_secs(1);
 const POINTER_LOCATOR_DURATION: Duration = Duration::from_secs(1);
 
 // A blocked native controller call cannot observe the runtime's stop flag.
@@ -442,6 +445,8 @@ fn run(
     let mut preference_persistence = PreferencePersistence::load();
     let mut last_tick = Instant::now();
     let mut pointer_locator_until = None;
+    let mut last_input_error = None;
+    let mut last_activity = Instant::now();
     let outcome = (|| {
         while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
@@ -469,6 +474,16 @@ fn run(
                     && state.cursor_scale.percent() < state.cursor_scale_range.max_percent
             };
             controller.set_pointer_locator_supported(locator_supported);
+            if platform.take_physical_input()
+                && state
+                    .lock()
+                    .expect("runtime state lock")
+                    .desktop_input_enabled()
+            {
+                let _ = apply_all(controller.yield_to_physical_input(), |action| {
+                    platform.apply(action)
+                });
+            }
             let (actions, notifications) = update_input(
                 state,
                 &mut controller,
@@ -488,7 +503,13 @@ fn run(
                 frame.is_some(),
                 &mut pointer_locator_until,
             )?;
-            for action in actions {
+            if !actions.is_empty()
+                || controller.keyboard.open
+                || frame.as_ref().is_some_and(gamepad_in_use)
+            {
+                last_activity = now;
+            }
+            let input_error = apply_all(actions, |action| {
                 apply_action(
                     action,
                     &mut controller,
@@ -496,8 +517,12 @@ fn run(
                     state,
                     notification_service,
                     &mut pointer_locator_until,
-                )?;
+                )
+            });
+            if input_error.is_some() && input_error != last_input_error {
+                eprintln!("{}", input_error.as_deref().unwrap_or_default());
             }
+            last_input_error = input_error;
             preference_persistence.save_after_quiet_period(state, now);
             update_keyboard_overlay(
                 &mut platform,
@@ -506,7 +531,10 @@ fn run(
                 notification_service,
                 &mut saved_settings,
             );
-            thread::sleep(poll_interval(frame.is_some()));
+            thread::sleep(poll_interval(
+                frame.is_some(),
+                now.duration_since(last_activity),
+            ));
         }
         Ok(())
     })();
@@ -521,6 +549,20 @@ fn run(
         let _ = controller.keyboard.settings.save();
     }
     outcome
+}
+
+/// Delivery can fail transiently (UIPI, lock screen, UAC); keep the runtime alive.
+fn apply_all(
+    actions: Vec<Action>,
+    mut apply: impl FnMut(Action) -> Result<(), String>,
+) -> Option<String> {
+    let mut error = None;
+    for action in actions {
+        if let Err(failure) = apply(action) {
+            error = Some(failure);
+        }
+    }
+    error
 }
 
 fn update_input(
@@ -790,12 +832,21 @@ fn same_devices(left: &[GamepadInfo], right: &[GamepadInfo]) -> bool {
         })
 }
 
-fn poll_interval(connected: bool) -> Duration {
-    if connected {
-        ACTIVE_POLL_INTERVAL
-    } else {
+fn poll_interval(connected: bool, idle_for: Duration) -> Duration {
+    if !connected {
+        DISCONNECTED_POLL_INTERVAL
+    } else if idle_for >= IDLE_AFTER {
         IDLE_POLL_INTERVAL
+    } else {
+        ACTIVE_POLL_INTERVAL
     }
+}
+
+fn gamepad_in_use(frame: &GamepadFrame) -> bool {
+    frame.buttons.iter().any(|pressed| *pressed)
+        || [frame.x, frame.y, frame.scroll]
+            .iter()
+            .any(|axis| axis.abs() > 0.1)
 }
 
 fn update_control(
@@ -939,9 +990,45 @@ mod tests {
     }
 
     #[test]
-    fn runtime_keeps_the_active_poll_rate_and_backs_off_when_disconnected() {
-        assert_eq!(poll_interval(true), Duration::from_millis(8));
-        assert_eq!(poll_interval(false), Duration::from_millis(16));
+    fn a_failed_input_does_not_stop_the_remaining_actions() {
+        let mut applied = Vec::new();
+        let error = apply_all(
+            vec![Action::Move(1, 0), Action::Scroll(1), Action::Move(0, 1)],
+            |action| {
+                applied.push(action);
+                if action == Action::Scroll(1) {
+                    Err("blocked by UIPI".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(applied.len(), 3);
+        assert_eq!(error.as_deref(), Some("blocked by UIPI"));
+    }
+
+    #[test]
+    fn runtime_keeps_the_active_poll_rate_and_backs_off_when_idle_or_disconnected() {
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            poll_interval(true, Duration::ZERO),
+            Duration::from_millis(8)
+        );
+        assert_eq!(poll_interval(true, second), Duration::from_millis(16));
+        assert_eq!(
+            poll_interval(false, Duration::ZERO),
+            Duration::from_millis(100)
+        );
+
+        let mut frame = GamepadFrame::default();
+        assert!(!gamepad_in_use(&frame));
+        frame.x = 0.05;
+        assert!(!gamepad_in_use(&frame), "noise near neutral");
+        frame.x = 0.5;
+        assert!(gamepad_in_use(&frame));
+        frame = GamepadFrame::default();
+        frame.buttons[crate::control::Button::South as usize] = true;
+        assert!(gamepad_in_use(&frame));
     }
 
     #[test]

@@ -990,3 +990,29 @@ fn cosmic_keyboard_owns_input_until_b_or_r3_closes_it() {
     );
     assert!(!controller.keyboard.open);
 }
+
+#[test]
+fn physical_input_releases_held_clicks_and_ignores_the_stick_until_neutral() {
+    let (mut controller, mut settings) = ready();
+    controller.update(Some(&pressed(Button::South)), TICK, &mut settings);
+
+    assert_eq!(
+        controller.yield_to_physical_input(),
+        vec![Action::Mouse(MouseButton::Left, false)]
+    );
+
+    let drifting = GamepadFrame {
+        x: 0.6,
+        ..Default::default()
+    };
+    assert!(
+        controller
+            .update(Some(&drifting), TICK, &mut settings)
+            .is_empty()
+    );
+    controller.update(Some(&GamepadFrame::default()), TICK, &mut settings);
+    assert!(matches!(
+        controller.update(Some(&drifting), TICK, &mut settings)[..],
+        [Action::Move(dx, 0)] if dx > 0
+    ));
+}

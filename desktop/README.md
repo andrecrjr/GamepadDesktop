@@ -12,6 +12,8 @@ Download the files from the [latest release](https://github.com/andrecrjr/Gamepa
 2. Connect your controller and open the executable.
 3. Check the device in the panel and follow the welcome tour.
 
+On Windows, the app uses standard input for mouse movement. If that call fails, it tries a direct cursor-position fallback and retries on later movement frames.
+
 The tray menu lets you open or hide the panel and quit the app. On first launch, the app creates a per-user Start menu shortcut to identify its notifications.
 
 If controller input freezes, choose **Quit** and reopen the app. Windows shutdown allows five seconds for normal cleanup. If the worker stays stuck, a separate thread restores the original cursor size and visibility before forcing the process to exit. Windows API failures can still prevent restoration, and recent settings may be unsaved; this fallback does not repair the underlying controller connection.
@@ -128,7 +130,8 @@ Hiding the panel keeps controller input active when the tray is available. To ex
 - The project provides Windows and Linux x64 builds. Physical validation for the current scope is complete; see the roadmap for planned features and bug fixes.
 - System pointer scaling and the locator shortcut are available on Windows and supported GNOME or Plasma sessions. Other Linux desktop sessions may not expose a supported cursor sizing interface.
 - Command support depends on the active app. Desktop navigation uses the pointer and shortcuts, without promising accessible-element navigation in every app.
-- On Windows, apps running with higher privileges may reject input. The virtual-key filter does not block games that read the controller directly.
+- Windows may reject injected input for higher-privilege apps and games that read raw physical mouse input. The cursor-position fallback moves the visible pointer but does not provide a physical HID mouse. The virtual-key filter does not block games that read the controller directly.
+- Using the physical mouse or keyboard in Desktop mode releases held controller clicks and ignores the controller until it is centered again. On Linux this needs read access to `/dev/input` (usually the `input` group).
 - The app's Wayland keyboard requires `wlr-layer-shell`; it is unavailable on GNOME Wayland.
 - On Windows, pausing may hide standard cursors while a controller is connected. Force-quitting can prevent restoration; reapplying the scheme in **Mouse settings → Pointers** restores them.
 - Navigation and closing behavior for the compact and large Windows keyboard layouts need to be checked with a physical controller.

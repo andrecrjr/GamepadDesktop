@@ -169,6 +169,12 @@ impl PausedCursor {
     }
 }
 
+/// Physical keyboard/mouse use; injected input (ours, the touch keyboard) and
+/// Windows gamepad navigation keys come from the controller side.
+pub(crate) fn is_physical_input(injected: bool, key: Option<u32>) -> bool {
+    !injected && !key.is_some_and(|key| (0xc3..=0xda).contains(&key))
+}
+
 #[derive(Default)]
 pub(crate) struct NativeDpadTargetCache {
     resolved: Option<((isize, u32), bool)>,
@@ -746,6 +752,16 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(changes, [true, false, true, false]);
+    }
+
+    #[test]
+    fn only_non_injected_keyboard_and_mouse_input_counts_as_physical() {
+        assert!(is_physical_input(false, None));
+        assert!(is_physical_input(false, Some(0x41)));
+        assert!(!is_physical_input(true, None));
+        assert!(!is_physical_input(true, Some(0x41)));
+        assert!(!is_physical_input(false, Some(0xc3)));
+        assert!(!is_physical_input(false, Some(0xda)));
     }
 
     #[test]
